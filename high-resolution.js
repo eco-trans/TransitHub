@@ -63,18 +63,13 @@ function renderRouteOptions(){
 }
 function selectHighResolutionStop(id){if(state.area!==null&&!(mapping[state.area]||[]).map(String).includes(String(id)))state.area=null;state.stop=id;render();if(locations[id])hrMap.setView(locations[id],16);}
 function fitHighResolution(){const points=hrStopRows.filter(r=>locations[r.id]).map(r=>locations[r.id]);if(points.length)hrMap.fitBounds(L.latLngBounds(points),{padding:[28,28],maxZoom:16});}
-function hrColor(row){
- const value=rates(row)[$('hr-metric').value];if(value===null||!row.valid)return '#b9c2c1';
- if($('hr-metric').value==='delay')return ['#2d8f81','#7ebba9','#d6c380','#dc9474','#b74e47'][Math.max(0,Math.min(4,Math.floor(value/3)))];
- return ['#b74e47','#dc9474','#d6c380','#7ebba9','#2d8f81'][Math.max(0,Math.min(4,Math.floor(value/20)))];
-}
 function renderHighResolution(){
  if(!manifest)return;
 
  if(!hrMap){const city=cityCatalog.find(c=>c.key===currentCity);hrMap=L.map('hr-map',{scrollWheelZoom:false}).setView(manifest.center||city.center,manifest.zoom||city.zoom);L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'}).addTo(hrMap);hrLayer=L.layerGroup().addTo(hrMap);hrMap.on('click',()=>{if(state.route!==null)pickRoute(null);});hrObserver=new ResizeObserver(()=>hrMap?.invalidateSize());hrObserver.observe($('hr-map'));}
  const routeIds=Object.keys(index.routeStops).sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
  $('hr-route-label').textContent=`Route (all ${routeIds.length} routes)`;
- $('hr-route-scope').textContent=`${manifest.city} · All ${routeIds.length} route IDs`;
+ $('hr-route-scope').textContent=`${manifest.city} / All ${routeIds.length} route IDs`;
  $('hr-show-all').hidden=state.route===null;
  hrRouteIds=routeIds;renderRouteOptions();
  if(routeIds.length&&state.route===null&&defaultRouteCity!==currentCity){
@@ -93,18 +88,19 @@ function renderHighResolution(){
  }
  hrStopRows=[...byStop.values()];hrStopRows.forEach(r=>r.observed=r.observedDates.size);hrLayer.clearLayers();
  const routeTotal=empty(),routeDates=new Set();for(const r of hrStopRows){merge(routeTotal,r);for(const d of r.observedDates)routeDates.add(d);}routeTotal.days=days.length;routeTotal.observed=routeDates.size;const routeRates=rates(routeTotal);
- $('hr-summary').textContent=state.route===null?'':`Route on time ${pct(routeRates.otp)} · Mean delay ${routeRates.delay===null?'—':routeRates.delay.toFixed(2)+' min'} · Date coverage ${pct(routeRates.coverage)} · ${fmt(routeTotal.valid)} observations`;
+ $('hr-summary').textContent=state.route===null?'':`Route on time ${pct(routeRates.otp)} / Mean delay ${routeRates.delay===null?'—':routeRates.delay.toFixed(2)+' min'} / Date coverage ${pct(routeRates.coverage)} / ${fmt(routeTotal.valid)} observations`;
  $('hr-route-trend').disabled=state.route===null;
  renderRouteLines();
- const eligible=new Set(hrStopRows.map(r=>r.id));
- for(const r of hrStopRows){if(!locations[r.id])continue;const m=rates(r);const marker=L.circleMarker(locations[r.id],{bubblingMouseEvents:false,radius:state.stop===r.id?9:6,weight:state.stop===r.id?3:1.5,color:state.stop===r.id?'#182f36':'#fff',fillColor:hrColor(r),fillOpacity:1}).bindTooltip(`<b>${esc(r.name)}</b><br>Stop ${esc(r.id)} · ${pct(m.otp)} on time<br>${m.delay===null?'—':m.delay.toFixed(2)} min · ${fmt(r.valid)} observations`);marker.on('click',()=>selectHighResolutionStop(r.id));marker.on('add',()=>{const el=marker.getElement();if(el){el.setAttribute('tabindex','0');el.setAttribute('role','button');el.setAttribute('aria-label','Select stop '+r.id+' '+r.name);el.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();selectHighResolutionStop(r.id);}});}});marker.addTo(hrLayer);}
- $('hr-context').textContent=state.route===null?'':`${manifest.city} · Route ${state.route} · All route stops · ${state.direction==='all'?'All directions':'Direction '+state.direction} · ${$('start').value} — ${$('end').value}`;
  const metric=$('hr-metric').value;
- $('hr-legend').hidden=state.route===null;
  const legendColors=metric==='delay'?['#2d8f81','#7ebba9','#d6c380','#dc9474','#b74e47']:['#b74e47','#dc9474','#d6c380','#7ebba9','#2d8f81'];
- const legendLabels=metric==='delay'?['<3','3–6','6–9','9–12','≥12']:['<20','20–40','40–60','60–80','≥80'];
+ const scale=createMapScale(hrStopRows.filter(r=>r.valid && locations[r.id]).map(r=>rates(r)[metric]),legendColors);
+ const eligible=new Set(hrStopRows.map(r=>r.id));
+ for(const r of hrStopRows){if(!locations[r.id])continue;const m=rates(r);const marker=L.circleMarker(locations[r.id],{bubblingMouseEvents:false,radius:state.stop===r.id?9:6,weight:state.stop===r.id?3:1.5,color:state.stop===r.id?'#182f36':'#fff',fillColor:scale.color(r.valid?m[metric]:null),fillOpacity:1}).bindTooltip(`<b>${esc(r.name)}</b><br>Stop ${esc(r.id)} / ${pct(m.otp)} on time<br>${m.delay===null?'—':m.delay.toFixed(2)} min / ${fmt(r.valid)} observations`);marker.on('click',()=>selectHighResolutionStop(r.id));marker.on('add',()=>{const el=marker.getElement();if(el){el.setAttribute('tabindex','0');el.setAttribute('role','button');el.setAttribute('aria-label','Select stop '+r.id+' '+r.name);el.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();selectHighResolutionStop(r.id);}});}});marker.addTo(hrLayer);}
+ $('hr-context').textContent=state.route===null?'':`${manifest.city} / Route ${state.route} / All route stops / ${state.direction==='all'?'All directions':'Direction '+state.direction} / ${$('start').value} — ${$('end').value}`;
+ $('hr-legend').hidden=state.route===null;
  const legendTitle={otp:'Stop on-time rate (%)',coverage:'Stop date coverage (%)',delay:'Stop mean delay (min)'}[metric];
- $('hr-legend').innerHTML=`<strong>${legendTitle}</strong><div class="stop-legend-bins">${legendLabels.map((label,i)=>`<span><i style="background:${legendColors[i]}"></i>${label}</span>`).join('')}<span><i style="background:#b9c2c1"></i>No data</span></div>`;
+ $('hr-legend').innerHTML='<strong>'+legendTitle+'</strong><div></div>';
+ drawClassKey($('hr-legend').lastElementChild,scale);
 
  const key=currentCity+':'+state.route+':'+state.direction;if(key!==hrRouteKey){hrRouteKey=key;fitHighResolution();}
  renderRouteProfile();renderStopTable();
@@ -116,7 +112,7 @@ function renderStopTable(){
  $('hr-body').innerHTML=rows.map(r=>{const m=rates(r);return `<tr class="${state.stop===r.id?'selected':''}"><td><button data-stop="${esc(r.id)}" aria-pressed="${state.stop===r.id}">${esc(r.name)}<small>Stop ${esc(r.id)}</small></button></td><td>${hrSequence.get(r.id)??'—'}</td><td>${pct(m.otp)}</td><td>${m.delay===null?'—':m.delay.toFixed(2)+' min'}</td><td>${pct(m.coverage)}</td><td>${fmt(r.valid)}</td></tr>`;}).join('');
  $('hr-body').querySelectorAll('button').forEach(b=>b.onclick=()=>selectHighResolutionStop(b.dataset.stop));
  $('hr-empty').hidden=rows.length>0;$('hr-empty').textContent=state.route===null?'Choose a route to view stop performance.':'No matching stops.';
- $('hr-count').textContent=state.route===null?'':`${rows.length} of ${hrStopRows.length} stops · ${hrStopRows.filter(r=>r.valid).length} with observations`;
+ $('hr-count').textContent=state.route===null?'':`${rows.length} of ${hrStopRows.length} stops / ${hrStopRows.filter(r=>r.valid).length} with observations`;
 }
 
 const cityLineCache=new Map(),cityLinePending=new Set();
@@ -163,8 +159,8 @@ function renderRouteProfile(){
  const dirs=chosen?[chosen]:[],palette=['#277a64','#ba9864','#6689a2'];
  $('route-profile-key').innerHTML=dirs.map((d,i)=>`<span><i class="line-key" style="background:${palette[i%palette.length]}"></i>Direction ${esc(d)}</span>`).join('');
  const positions=new Set();for(const s of series){s.path.forEach((id,i)=>{if(id===state.stop)positions.add(left+i*(right-left)/(s.path.length-1));});}for(const x of positions)html+=`<line class="selected-stop-guide" x1="${x}" x2="${x}" y1="25" y2="${bottom}" stroke="#90999c" stroke-width="1.5" stroke-dasharray="4 3"><title>${esc(stops[state.stop]?.name||state.stop)}</title></line>`;
- for(const s of series){const color=palette[dirs.indexOf(s.dir)%palette.length];let path='',open=false;s.path.forEach((id,i)=>{const v=rates(s.st.get(id)).otp;if(v===null){open=false;return;}const x=left+i*(right-left)/(s.path.length-1);path+=(open?'L':'M')+x+','+y(v);open=true;html+=`<circle cx="${x}" cy="${y(v)}" r="3" fill="${color}" tabindex="0" role="button" data-profile-stop="${esc(id)}"><title>Direction ${esc(s.dir)} · ${esc(stops[id]?.name||id)} · ${pct(v)}</title></circle>`;});html+=`<path d="${path}" stroke="${color}" stroke-width="2" fill="none" pointer-events="none"/>`;}
+ for(const s of series){const color=palette[dirs.indexOf(s.dir)%palette.length];let path='',open=false;s.path.forEach((id,i)=>{const v=rates(s.st.get(id)).otp;if(v===null){open=false;return;}const x=left+i*(right-left)/(s.path.length-1);path+=(open?'L':'M')+x+','+y(v);open=true;html+=`<circle cx="${x}" cy="${y(v)}" r="3" fill="${color}" tabindex="0" role="button" data-profile-stop="${esc(id)}"><title>Direction ${esc(s.dir)} / ${esc(stops[id]?.name||id)} / ${pct(v)}</title></circle>`;});html+=`<path d="${path}" stroke="${color}" stroke-width="2" fill="none" pointer-events="none"/>`;}
  html+='<text x="48" y="265" font-size="12" fill="#819286">First stop</text><text x="590" y="265" text-anchor="end" font-size="12" fill="#819286">Last stop</text>';svg.innerHTML=html;
  svg.querySelectorAll('[data-profile-stop]').forEach(el=>{el.onclick=()=>selectHighResolutionStop(el.dataset.profileStop);el.onkeydown=e=>{if(e.key==='Enter')el.onclick();};});
- $('route-profile-note').textContent=series.length?'On-time rate (%) · '+dirs.map((d,i)=>'Direction '+d).join(' / ')+' · branches shown separately':'No connected stop sequence available';
+ $('route-profile-note').textContent=series.length?'On-time rate (%) / '+dirs.map((d,i)=>'Direction '+d).join(' / ')+' / branches shown separately':'No connected stop sequence available';
 }

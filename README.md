@@ -4,7 +4,7 @@ TransitHub is an interactive dashboard for exploring long-term public transit on
 
 ## Explore transit performance
 
-- **Overview:** View citywide performance, select an area on the map, and explore trends, delay distributions, and observation coverage.
+- **Overview:** View citywide performance, switch the map between areas and individual stops, and explore trends, delay distributions, and observation coverage.
 - **Route & stops:** Search routes by number or name, view stop-level performance, and follow performance from the first stop to the last for a selected direction and branch.
 - **City comparison:** Compare cities over a shared date range using a map and sortable rankings for on-time performance, mean delay, data coverage, and observations.
 

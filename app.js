@@ -33,7 +33,7 @@ function blankHistory(){
  view=null;for(const id of ['otp','delay','coverage','valid'])$(id).textContent='—';
  for(const id of ['otp-change','coverage-detail','scheduled','range-summary','calendar-summary','early-pct','on-pct','late-pct'])$(id).textContent='';
  for(const id of ['trend','distribution','calendar'])$(id).innerHTML='';
- $('coverage-bar').style.width='0%';$('export').disabled=true;
+ $('export').disabled=true;
  $('trend-note').textContent=state.area===null?'Loading overview…':'Loading area history…';
  renderMap();renderDetail();renderHighResolution();
 }
@@ -86,6 +86,7 @@ let currentPage=null;
 const blankScope=()=>({area:null,route:null,stop:null,direction:'all'});
 let pageScopes={overview:blankScope(),routes:blankScope()};
 function showPage(page){
+ if(page==='routes')clearSpatialStops();
  if(page===currentPage)return;
  if(currentPage==='routes'&&state.route===null&&!showCityNetwork)defaultRouteCity=null;
  if(currentPage){pageScopes[currentPage]={area:state.area,route:state.route,stop:state.stop,direction:state.direction};stopPendingHistory();}
@@ -94,7 +95,7 @@ function showPage(page){
  $('overview-view').hidden=page!=='overview';$('routes-view').hidden=page!=='routes';
  (page==='routes'?$('route-trend-slot'):$('overview-workspace')).appendChild($('trend-panel'));
  for(const name of ['overview','routes']){const link=$('nav-'+name);if(name===page)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');}
- document.title=page==='routes'?'Route & stops · TransitHub':'TransitHub';
+ document.title=page==='routes'?'Route & stops / TransitHub':'TransitHub';
  closeRoutePicker();if(manifest){routeLayer?.clearLayers();if(state.area===null||!restoreArea(state.area)){render();if(state.area!==null&&areaHistory?.area!==state.area)loadHistory(null,state.area);}}
  requestAnimationFrame(()=>{if(page==='routes'){hrMap?.invalidateSize();fitHighResolution();}else map?.invalidateSize();});
 }
@@ -107,7 +108,8 @@ function periodMatches(p){return $('period').value==='all'||p==={am:0,mid:1,pm:2
 function summarize(days){
  const dayMap=new Map(days.map(d=>[d,{date:d,...empty(),days:1}]));
  let rows=overview,doff=0,poff=1,voff=2;
- if(state.route!==null){rows=routeCache.get(state.route)||[];doff=0;poff=1;voff=4;}
+ if(overviewStopSelected()){rows=stopHistories.get(stopHistoryKey)?.rows||[];voff=4;}
+ else if(state.route!==null){rows=routeCache.get(state.route)||[];doff=0;poff=1;voff=4;}
  else if(state.area!==null){rows=areaRows.get(state.area)||[];doff=1;poff=2;voff=3;}
  const areaStops=state.area===null?null:new Set((mapping[state.area]||[]).map(String));
  for(const row of rows){const agg=dayMap.get(row[doff]);if(!agg||!periodMatches(row[poff]))continue;
@@ -128,6 +130,7 @@ function computeAreas(days){
 }
 function render(){
  if(!manifest)return;
+ syncStopHistory();
  if(noHistory()){blankHistory();return;}
  overview=cityHistory?.overview||[];
  const start=$('start').value,end=$('end').value;
@@ -138,7 +141,6 @@ function render(){
  $('delay').textContent=m.delay===null?'—':m.delay.toFixed(2);
  $('coverage').innerHTML=m.coverage===null?'—':m.coverage.toFixed(1)+'<small>%</small>';
  $('valid').textContent=fmt(n.valid);$('coverage-detail').textContent=`${n.observed} of ${n.days} selected days`;
- $('coverage-bar').style.width=(m.coverage||0)+'%';
  $('scheduled').textContent=state.stop!==null?'Stop observations':state.route!==null?'Route observations':state.area!==null?'Area observations':'Citywide observations';
  const len=Math.round((parse(end)-parse(start))/DAY)+1,prevStart=parse(start)-len*DAY;
  if(prevStart>=parse(manifest.start)&&m.otp!==null){const prev=rates(summarize(selectedDays(iso(prevStart),iso(parse(start)-DAY))).total).otp;const diff=prev===null?null:m.otp-prev;$('otp-change').textContent=diff===null?'':`${diff>=0?'↗ +':'↘ '}${diff.toFixed(1)} pp vs previous ${len} days`;}
@@ -146,16 +148,6 @@ function render(){
  $('range-summary').textContent=`${days.length} selected days`;
  $('early-pct').textContent=n.valid?pct(n.early/n.valid*100):'—';$('on-pct').textContent=pct(m.otp);$('late-pct').textContent=n.valid?pct((n.valid-n.early-n.on)/n.valid*100):'—';
  ensureProfile();if(currentPage==='overview')renderMap();renderTrend();renderDetail();renderDistribution();renderCalendar();if(currentPage==='routes')renderHighResolution();
-}
-function createMapScale(values,palette){
- const finite=values.filter(Number.isFinite),missing='#dfe4e1';
- if(!finite.length)return {min:null,max:null,colors:[missing],labels:['No data'],color:()=>missing};
- const min=finite.reduce((a,b)=>Math.min(a,b),Infinity),max=finite.reduce((a,b)=>Math.max(a,b),-Infinity);
- if(min===max){const color=palette[Math.floor(palette.length/2)];return {min,max,colors:[color],labels:[new Intl.NumberFormat('en-US',{maximumSignificantDigits:4}).format(min)],color:v=>Number.isFinite(v)?color:missing};}
- const digits=Math.max(1,Math.min(6,1-Math.floor(Math.log10(max-min)))),factor=10**digits;
- const low=Math.floor(min*factor)/factor,high=Math.ceil(max*factor)/factor;
- const label=v=>new Intl.NumberFormat('en-US',{maximumFractionDigits:Math.min(7,digits+1)}).format(v);
- return {min:low,max:high,colors:palette,labels:[low,(low+high)/2,high].map(label),color:v=>Number.isFinite(v)?palette[Math.max(0,Math.min(palette.length-1,Math.floor((v-low)/(high-low)*palette.length)))]:missing};
 }
 let mapScale=createMapScale([],colors);
 function colorFor(a){return a.valid?mapScale.color(rates(a)[state.metric]):'#dfe4e1';}
@@ -174,7 +166,7 @@ function bindMapBackground(container){
  container.addEventListener('pointerup',()=>{origin=null;},options);
  container.addEventListener('pointercancel',()=>{origin=null;moved=true;},options);
  container.addEventListener('click',e=>{
-  if(moved||e.target.closest('.leaflet-interactive,.leaflet-control,button,a,input,select'))return;
+  if($('map-view').value==='stop'||moved||e.target.closest('.leaflet-interactive,.leaflet-control,button,a,input,select'))return;
   clearSpatialSelection();
  },options);
 }
@@ -184,20 +176,29 @@ function initMap(){
  $('map').setAttribute('aria-label',manifest.city+' performance map');
  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',maxZoom:19}).addTo(map);
  bindMapBackground($('map'));
+ map.on('click',()=>{if($('map-view').value==='stop')clearSpatialSelection();});
  polygonLayer=L.geoJSON(polygons,{bubblingMouseEvents:false,style:areaStyle,onEachFeature:(f,l)=>{const select=()=>{if(state.area===String(f.properties.gid)){clearSpatialSelection();return;}historySerial++;cancelHistory();$('cancel-history').hidden=true;$('load-history').disabled=false;loadToken++;state.area=String(f.properties.gid);state.route=state.stop=null;state.direction='all';routeLayer.clearLayers();if(restoreArea(state.area))return;render();if(areaHistory?.area!==state.area)loadHistory(null,state.area);};l.on('click',select);l.on('add',()=>{const el=l.getElement();el.setAttribute('role','button');el.setAttribute('tabindex','0');el.setAttribute('aria-label','Select area '+f.properties.gid);el.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();select();}});});l.bindTooltip('Area '+f.properties.gid,{sticky:true});}}).addTo(map);
  routeLayer=L.layerGroup().addTo(map);
  resizeObserver=new ResizeObserver(()=>map?.invalidateSize());resizeObserver.observe($('map'));
 }
 function renderMap(){
  const palette=state.metric==='delay'?['#dce9dd','#b4d4be','#e3ddb9','#d7b18c','#c18c70','#a86050']:colors;
+ if(!map)initMap();
+ if($('map-view').value==='stop'){
+  if(map.hasLayer(polygonLayer))map.removeLayer(polygonLayer);
+  routeLayer.clearLayers();showSpatialStops(palette);return;
+ }
+ clearSpatialStops();if(!map.hasLayer(polygonLayer))polygonLayer.addTo(map);
  mapScale=createMapScale(Object.values(areaMetrics).filter(a=>a.valid>0).map(a=>rates(a)[state.metric]),palette);
- if(!map)initMap();polygonLayer.setStyle(areaStyle);
- polygonLayer.eachLayer(l=>{const id=String(l.feature.properties.gid),v=rates(areaMetrics[id]||empty())[state.metric];l.setTooltipContent('GTFS-UI analysis area #'+id+' · '+(v===null?(!areasReady?'Loading area summaries':'No observations'):v.toFixed(1)+(state.metric==='delay'?' min':'%')));});
- $('legend-title').textContent={otp:'On-time rate (%)',delay:'Mean delay (min)',coverage:'Date coverage (%)'}[state.metric];
- $('legend-colors').innerHTML=mapScale.colors.map(c=>`<i style="background:${c}"></i>`).join('');
- $('legend-values').innerHTML=mapScale.labels.map(v=>`<span>${esc(v)}</span>`).join('');
- $('legend-values').dataset.min=mapScale.min??'';$('legend-values').dataset.max=mapScale.max??'';
+ polygonLayer.setStyle(areaStyle);
+ polygonLayer.eachLayer(l=>{const id=String(l.feature.properties.gid),v=rates(areaMetrics[id]||empty())[state.metric];l.setTooltipContent('GTFS-UI analysis area #'+id+' / '+(v===null?(!areasReady?'Loading area summaries':'No observations'):v.toFixed(1)+(state.metric==='delay'?' min':'%')));});
  if(state.route!==null)drawRoute();
+ drawSpatialLegend(mapScale);
+}
+function drawSpatialLegend(mapScale){
+ $('legend-title').textContent={otp:'On-time rate (%)',delay:'Mean delay (min)',coverage:'Date coverage (%)'}[state.metric];
+ drawClassKey($('legend-values'),mapScale);
+ $('legend-values').dataset.min=mapScale.min??'';$('legend-values').dataset.max=mapScale.max??'';
 }
 function drawRoute(){
  routeLayer.clearLayers();if(state.route===null)return;
@@ -209,6 +210,7 @@ function drawRoute(){
 const profileCache=new Map(),profilePending=new Set(),profileErrors=new Map();
 function profileName(){return state.route!==null?'profiles/routes/'+state.route+'.json.gz':state.area!==null?'profiles/areas/'+state.area+'.json.gz':'profiles/overview.json.gz';}
 function ensureProfile(){
+ if(overviewStopSelected())return;
  if(state.route!==null&&routeCache.get(state.route)?.profile){
   const name=profileName();profileCache.set(name,routeCache.get(state.route).profile);
   while(profileCache.size>8)profileCache.delete(profileCache.keys().next().value);
@@ -230,7 +232,7 @@ async function refreshProfileManifest(){
 }
 setInterval(refreshProfileManifest,60000);
 function filteredProfile(){
- const data=profileCache.get(profileName());if(!data)return null;
+ const data=overviewStopSelected()?stopHistories.get(stopHistoryKey)?.profile:profileCache.get(profileName());if(!data)return null;
  const days=new Set(view.daily.map(r=>r.date)),route=state.route!==null,offset=route?4:2;
  const allowed=r=>days.has(iso(parse(data.start)+r[0]*DAY))&&(!route||((state.stop===null||String(r[3])===state.stop)&&(state.direction==='all'||String(r[2])===state.direction)));
  const hours=Array.from({length:24},(_,pos)=>({...empty(),pos,label:String(pos).padStart(2,'0')+':00'})),bins=Array(32).fill(0);
@@ -280,20 +282,30 @@ function trendSeries(){
 }
 
 function renderTrend(){
+ const stopScope=overviewStopSelected();
+ const scope=$('trend-scope');
+ scope.hidden=!stopScope;
+ scope.textContent=stopScope?(stops[state.stop]?.name||'Stop')+' / Stop ID: '+state.stop:'';
+ if(stopScope&&!stopHistories.has(stopHistoryKey)){
+  $('trend').replaceChildren();$('trend-key').replaceChildren();
+  scope.append(stopHistoryError?' / Stop history unavailable':' / Loading…');
+  if(stopHistoryError){const retry=document.createElement('button');retry.textContent='Retry';retry.onclick=()=>{stopHistoryKey=null;render();};scope.append(' ',retry);}
+  return;
+ }
  const series=trendSeries(),all=series.flatMap(s=>s.rows),domain=trendDomain(all.map(r=>rates(r).otp)),left=48,right=594,top=23,bottom=239;
  const positions=all.map(r=>r.pos),lo=Math.min(...positions),hi=Math.max(...positions),x=p=>lo===hi?(left+right)/2:left+(p-lo)/(hi-lo)*(right-left),y=v=>bottom-(v-domain[0])/(domain[1]-domain[0])*(bottom-top);
  let html='';
  for(let i=0;i<=4;i++){const tick=domain[0]+(domain[1]-domain[0])*i/4;html+=`<line x1="${left}" x2="${right}" y1="${y(tick)}" y2="${y(tick)}" stroke="#edf0eb" stroke-dasharray="3 4"/><text x="38" y="${y(tick)+3}" text-anchor="end" font-size="12" fill="#819286">${Number(tick.toFixed(1))}</text>`;}
- if(!all.some(r=>r.valid))html+=`<text x="310" y="133" text-anchor="middle" font-size="15" fill="#8b9b90">${state.grain==='hour'&&!profileCache.has(profileName())?'Hourly summary is being prepared':'No observations in this selection'}</text>`;
- for(const s of series){if(state.grain!=='day'){const bw=(right-left)/s.rows.length*.7;for(const r of s.rows){const v=rates(r).otp;if(v===null)continue;const cx=left+(r.pos+.5)*(right-left)/s.rows.length;html+=`<rect x="${cx-bw/2}" y="${y(v)}" width="${bw}" height="${bottom-y(v)}" rx="2" fill="#539778"><title>${esc(r.label)}: ${pct(v)} · ${fmt(r.valid)} observations</title></rect>`;}continue;}let path='',open=false;for(const r of s.rows){const v=rates(r).otp;if(v===null){open=false;continue;}path+=(open?' L':' M')+x(r.pos)+','+y(v);open=true;}
+ if(!all.some(r=>r.valid))html+=`<text x="310" y="133" text-anchor="middle" font-size="15" fill="#8b9b90">${state.grain==='hour'&&!stopScope&&!profileCache.has(profileName())?'Hourly summary is being prepared':'No observations in this selection'}</text>`;
+ for(const s of series){if(state.grain!=='day'){const bw=(right-left)/s.rows.length*.7;for(const r of s.rows){const v=rates(r).otp;if(v===null)continue;const cx=left+(r.pos+.5)*(right-left)/s.rows.length;html+=`<rect x="${cx-bw/2}" y="${y(v)}" width="${bw}" height="${bottom-y(v)}" rx="2" fill="#539778"><title>${esc(r.label)}: ${pct(v)} / ${fmt(r.valid)} observations</title></rect>`;}continue;}let path='',open=false;for(const r of s.rows){const v=rates(r).otp;if(v===null){open=false;continue;}path+=(open?' L':' M')+x(r.pos)+','+y(v);open=true;}
   html+=`<path d="${path}" fill="none" stroke="${s.color}" stroke-width="${s.width}" stroke-linejoin="round" stroke-linecap="round"/>`;
-  for(const r of s.rows){const v=rates(r).otp;if(v===null)continue;html+=`<circle cx="${x(r.pos)}" cy="${y(v)}" r="${s.rows.length>60?1.8:3}" fill="${s.color}" stroke="white" stroke-width=".6"><title>${esc(s.name)} · ${esc(r.label)}: ${pct(v)} · ${fmt(r.valid)} observations</title></circle>`;}
+  for(const r of s.rows){const v=rates(r).otp;if(v===null)continue;html+=`<circle cx="${x(r.pos)}" cy="${y(v)}" r="${s.rows.length>60?1.8:3}" fill="${s.color}" stroke="white" stroke-width=".6"><title>${esc(s.name)} / ${esc(r.label)}: ${pct(v)} / ${fmt(r.valid)} observations</title></circle>`;}
  }
  const labels=series[0].rows,indices=state.grain==='day'?[...new Set([0,.25,.5,.75,1].map(f=>Math.floor((labels.length-1)*f)))]:state.grain==='hour'?[0,3,6,9,12,15,18,21,23]:labels.map((_,i)=>i);
  for(const i of indices){const r=labels[i];if(r)html+=`<text x="${state.grain==='day'?x(r.pos):left+(r.pos+.5)*(right-left)/labels.length}" y="262" text-anchor="middle" fill="#819286" font-size="12">${esc(state.grain==='day'?r.label.slice(5).replace('-','/'):r.label)}</text>`;}
  $('trend').innerHTML=html;$('trend').setAttribute('aria-label',state.grain==='day'?'Daily and weekly on-time performance':state.grain==='weekday'?'Weekday on-time profile':'Average on-time performance for each local hour');
  $('trend-key').innerHTML=series.map(s=>`<span><i class="line-key" style="background:${s.color}"></i>${s.name}</span>`).join('')+'<span class="unit">On time (%)</span>';
- $('trend-note').textContent=state.grain==='day'?'Observation-weighted weekly averages · weeks start Monday':state.grain==='weekday'?'Observation-weighted averages by weekday':profileCache.has(profileName())?'Observation-weighted averages by local hour':profilePending.has(profileName())?'Loading hourly summary…':'Hourly summary not available';
+ $('trend-note').textContent=state.grain==='day'?'Observation-weighted weekly averages / weeks start Monday':state.grain==='weekday'?'Observation-weighted averages by weekday':profileCache.has(profileName())?'Observation-weighted averages by local hour':profilePending.has(profileName())?'Loading hourly summary…':'Hourly summary not available';
 }
 async function chooseRoute(id){
  if(currentPage!=='routes'){location.hash='routes';showPage('routes');}
@@ -302,8 +314,9 @@ async function chooseRoute(id){
 }
 function renderDetail(){
  let ids=Object.keys(index.routeStops);const areaStops=state.area===null?null:new Set((mapping[state.area]||[]).map(String));
+ if(overviewStopSelected())ids=[...(index.stopRoutes[state.stop]||[])];
  if(areaStops)ids=[...new Set([...areaStops].flatMap(s=>index.stopRoutes[s]||[]))];ids.sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
- $('detail-title').textContent=state.area===null?'Routes':'Routes in area '+state.area;$('detail-subtitle').textContent=ids.length+' routes';
+ $('detail-title').textContent=overviewStopSelected()?'Routes at this stop':state.area===null?'Routes':'Routes in area '+state.area;$('detail-subtitle').textContent=ids.length+' routes';
  $('route-list').innerHTML=ids.map(r=>`<button class="route-chip ${state.route===r?'active':''}" data-route="${esc(r)}" aria-pressed="${state.route===r}" title="${esc(routes[r]?.name||r)}"><b>${esc(r)}</b> ${esc(routes[r]?.name||'')}</button>`).join('');
  $('route-list').querySelectorAll('button').forEach(b=>b.onclick=()=>chooseRoute(b.dataset.route));
  $('stop-row').hidden=state.route===null;
@@ -311,7 +324,7 @@ function renderDetail(){
  $('insight').textContent=state.stop!==null?stops[state.stop]?.name||'':state.route!==null?routes[state.route]?.name||'':'';
 }
 function renderDistribution(){
- const groupedStop=state.stop!==null&&profileCache.get(profileName())?.routeBinsOnly;
+ const groupedStop=overviewStopSelected()||state.stop!==null&&profileCache.get(profileName())?.routeBinsOnly;
  const fine=groupedStop?null:filteredProfile(),n=view.total,counts=fine?fine.bins:n.bins,max=Math.max(1,...counts),labels=fine?['<−10',...Array.from({length:30},(_,i)=>`${i-10}–${i-9}`),'≥20']:['<−5','−5–−1','−1–0','0–1','1–2','2–3','3–5','5–10','10–20','≥20'];let html='';
  for(let i=0;i<4;i++){const y=158-i*43;html+=`<line x1="45" x2="621" y1="${y}" y2="${y}" stroke="#edf0eb"/><text x="35" y="${y+3}" text-anchor="end" font-size="11" fill="#819286">${Number((max*i/3/Math.max(1,n.valid)*100).toFixed(1))}%</text>`;}
  const points=counts.map((c,i)=>[55+i*550/(counts.length-1),158-c/max*128]);
@@ -319,18 +332,22 @@ function renderDistribution(){
  counts.forEach((c,i)=>{const [x,y]=points[i],early=fine?i<10:i<2,late=fine?i>=16:i>=7;if(n.valid)html+=`<circle cx="${x}" cy="${y}" r="${fine?2.5:4}" fill="${early?'#c5b69a':late?'#dc9474':'#2d8f81'}" stroke="white" stroke-width=".7"><title>${labels[i]} min: ${fmt(c)} observations (${pct(c/n.valid*100)})</title></circle>`;
  if(!fine||[0,6,11,16,21,26,31].includes(i))html+=`<text x="${x}" y="176" text-anchor="middle" font-size="11" fill="#819286">${fine?(['<−10',...Array.from({length:30},(_,j)=>String(j-10)),'≥20'][i]):labels[i]}</text>`;});
  if(!n.valid)html+='<text x="320" y="90" text-anchor="middle" font-size="14" fill="#819286">No observations in this selection</text>';
- html+=`<text x="620" y="199" text-anchor="end" font-size="11" fill="#819286">Delay (min)${fine?' · 1-minute bins':groupedStop?' · 10 delay bands':''}</text>`;$('distribution').innerHTML=html;
+ html+=`<text x="620" y="199" text-anchor="end" font-size="11" fill="#819286">Delay (min)${fine?' / 1-minute bins':groupedStop?' / 10 delay bands':''}</text>`;$('distribution').innerHTML=html;
 }
 function renderCalendar(){
- const last=parse($('end').value),monday=last-((new Date(last).getUTCDay()+6)%7)*DAY,start=monday-11*7*DAY,lookup=new Map(view.daily.map(x=>[x.date,x])),max=Math.max(1,...view.daily.map(x=>x.valid));
+ const last=parse($('end').value),monday=last-((new Date(last).getUTCDay()+6)%7)*DAY,start=monday-11*7*DAY,lookup=new Map(view.daily.map(x=>[x.date,x]));
+ const visible=view.daily.filter(row=>parse(row.date)>=start && parse(row.date)<start+84*DAY && row.valid>0);
+ const scale=createMapScale(visible.map(row=>row.valid),colors);
  let html='<div class="calendar-grid"><span></span>';for(let w=0;w<12;w++)html+=`<span>${iso(start+w*7*DAY).slice(5).replace('-','/')}</span>`;
- for(let d=0;d<7;d++){html+=`<span>${['M','T','W','T','F','S','S'][d]}</span>`;for(let w=0;w<12;w++){const date=iso(start+(w*7+d)*DAY),row=lookup.get(date),n=row?.valid||0,col=n?colors[Math.min(5,Math.floor(n/max*5))]:'#e8ebec';html+=`<div class="cal-cell" tabindex="0" style="background:${col}" title="${date} · ${row?fmt(n)+' observations':'Outside selection'}"></div>`;}}
- $('calendar').innerHTML=html+'</div>';$('calendar-summary').textContent=`${view.total.observed} days with observations · ${view.total.days-view.total.observed} without`;
+ for(let d=0;d<7;d++){html+=`<span>${['M','T','W','T','F','S','S'][d]}</span>`;for(let w=0;w<12;w++){const date=iso(start+(w*7+d)*DAY),row=lookup.get(date),n=row?.valid||0,col=scale.color(n||null);html+=`<div class="cal-cell" tabindex="0" style="background:${col}" title="${date} / ${row?fmt(n)+' observations':'Outside selection'}"></div>`;}}
+ drawClassKey($('calendar-key'),scale);
+ $('calendar').innerHTML=html+'</div>';$('calendar-summary').textContent=`${view.total.observed} days with observations / ${view.total.days-view.total.observed} without`;
 }
 function wire(){
  wireHighResolution();
  $('city').onchange=()=>loadCity($('city').value);
  for(const id of ['start','end','day-type','period'])$(id).addEventListener('change',()=>{if(id==='start'||id==='end')document.querySelectorAll('[data-days]').forEach(b=>b.classList.remove('active'));render();});
+ $('map-view').onchange=()=>{if(!view)return;clearSpatialSelection();renderMap();};
  $('map-metric').onchange=()=>{state.metric=$('map-metric').value;if(view)renderMap();};
  $('stop').onchange=()=>{state.stop=$('stop').value||null;render();};
  document.querySelectorAll('[data-days]').forEach(b=>b.onclick=()=>{if(!manifest)return;$('end').value=manifest.end;$('start').value=b.dataset.days==='all'?manifest.start:iso(Math.max(parse(manifest.start),parse(manifest.end)-(Number(b.dataset.days)-1)*DAY));document.querySelectorAll('[data-days]').forEach(x=>x.classList.toggle('active',x===b));render();});
@@ -353,7 +370,7 @@ async function loadCity(key){
  const token=++cityToken;historySerial++;cancelHistory();cityController?.abort();cityController=new AbortController();
  profileCache.clear();profilePending.clear();profileErrors.clear();pageScopes={overview:blankScope(),routes:blankScope()};currentCity=key;manifest=null;cityHistory=areaHistory=null;areasReady=false;areasPromise=null;areaRows=new Map();areaMetricKey=null;overview=[];areaData=[];view=null;
  state.area=state.route=state.stop=null;state.direction='all';resetHighResolution();routeCache.clear();edgeCache.clear();resizeObserver?.disconnect();
- if(map){map.remove();map=null;}polygonLayer=routeLayer=null;
+ clearSpatialStops();if(map){map.remove();map=null;}polygonLayer=routeLayer=null;
  setLoading(true);$('load-history').disabled=true;$('cancel-history').hidden=true;$('filter-error').hidden=true;
  $('start').value=$('end').value='';
  for(const id of ['otp','delay','coverage','valid'])$(id).textContent='—';
@@ -377,7 +394,7 @@ async function loadCity(key){
   ]);
   if(token!==cityToken)return;
   index=routeIndex;polygons=metadata['polygons.geojson'];mapping=metadata['polygon_stop_mapping.json'];locations=metadata['stop_location.json'];routes=metadata['routes_metadata.json'];stops=metadata['stops_metadata.json'];areaMetricKey=null;
-  resizeObserver?.disconnect();if(map){map.remove();map=null;}polygonLayer=routeLayer=null;
+  resizeObserver?.disconnect();clearSpatialStops();if(map){map.remove();map=null;}polygonLayer=routeLayer=null;
   $('hr-route').disabled=false;showHistoryStatus('Overview ready · loading area summaries…');render();
   await areaRequest;if(token!==cityToken)return;areaMetricKey=null;if(state.area!==null)areaHistory={area:state.area};if(state.route===null)showHistoryStatus(state.area===null?'Overview ready':'Area '+state.area+' ready');render();
  }catch(e){if(token!==cityToken||e.name==='AbortError')return;$('retry-source').hidden=false;showHistoryStatus(e.message);$('filter-error').hidden=false;$('filter-error').textContent='Choose a city to retry.';}
